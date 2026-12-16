@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::tools::{GroupableTool, Tools};
-use crate::ui::toolbars::ToolsAction;
+use crate::ui::toolbars::{ToolsAction, zh_tool_name};
 use relm4::actions::ActionablePlus;
 use relm4::factory::{DynamicIndex, FactoryComponent};
 use relm4::gtk::prelude::{
@@ -85,7 +85,7 @@ impl ToolGroupButton {
                 let tooltip = if self.has_extra() {
                     format!(
                         "{}\n\n{}",
-                        tt, "click long or click the triangle or right-click for more tools"
+                        tt, "长按、点击右下角三角或右键查看更多工具"
                     )
                 } else {
                     tt.clone()
@@ -235,7 +235,7 @@ impl FactoryComponent for ToolGroupButton {
                 let inner_box = relm4::gtk::Box::new(relm4::gtk::Orientation::Horizontal, 2);
                 let icon = relm4::gtk::Image::from_icon_name(&tool.icon_name);
                 let label = relm4::gtk::Label::new(Some(&menu_label(
-                    &tool.tool.to_string(),
+                    zh_tool_name(tool.tool),
                     tool.shortcut.as_deref(),
                 )));
                 inner_box.append(&icon);

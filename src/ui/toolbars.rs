@@ -181,8 +181,59 @@ fn format_line_dimensions(delta: Vec2D) -> (String, String) {
     (length, format!("{angle}°"))
 }
 
+pub(crate) fn zh_tool_name(tool: Tools) -> &'static str {
+    match tool {
+        Tools::Pointer => "选择 / 移动",
+        Tools::Crop => "裁剪选区",
+        Tools::Pen => "钢笔",
+        Tools::Highlighter => "荧光笔",
+        Tools::Brush => "画笔",
+        Tools::Line => "直线",
+        Tools::Arrow => "箭头",
+        Tools::Rectangle => "矩形",
+        Tools::Ellipse => "椭圆",
+        Tools::Text => "文字",
+        Tools::Marker => "序号标记",
+        Tools::FringePixelate => "融合马赛克",
+        Tools::Pixelate => "马赛克",
+        Tools::Fringe => "融合涂抹",
+        Tools::Blur => "模糊",
+        Tools::Blackout => "涂黑遮挡",
+        Tools::BlockHighlighter => "高亮块",
+        Tools::HighlightSpotlight => "聚光灯",
+        Tools::Lensblur => "背景虚化",
+        Tools::Image => "插入图片",
+    }
+}
+
+fn zh_command_name(command: ShortcutCommand) -> String {
+    match command {
+        ShortcutCommand::Scale(0) => "适应窗口".to_string(),
+        ShortcutCommand::Scale(factor) => format!("缩放至 {factor}%"),
+        ShortcutCommand::ClearAll => "清空全部标注".to_string(),
+        ShortcutCommand::Undo => "撤销".to_string(),
+        ShortcutCommand::Redo => "重做".to_string(),
+        ShortcutCommand::SelectTool(tool) => zh_tool_name(tool).to_string(),
+        ShortcutCommand::RunAction(Action::SaveToClipboard) => "复制到剪贴板".to_string(),
+        ShortcutCommand::RunAction(Action::SaveToFile) => "保存文件".to_string(),
+        ShortcutCommand::RunAction(Action::SaveToFileAs) => "另存为…".to_string(),
+        ShortcutCommand::RunAction(Action::CopyFilepathToClipboard) => {
+            "复制文件路径".to_string()
+        }
+        ShortcutCommand::RunAction(Action::Exit) => "退出".to_string(),
+        ShortcutCommand::SelectSize(SizePreset::Small) => "小号尺寸".to_string(),
+        ShortcutCommand::SelectSize(SizePreset::Medium) => "中号尺寸".to_string(),
+        ShortcutCommand::SelectSize(SizePreset::Large) => "大号尺寸".to_string(),
+        ShortcutCommand::FocusSize => "调整大小/粗细".to_string(),
+        ShortcutCommand::ToggleFill => "切换填充".to_string(),
+        ShortcutCommand::ToggleRoundCaps => "切换圆角端点".to_string(),
+        ShortcutCommand::ToggleToolbars => "显示/隐藏工具栏".to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn get_hint(shortcut_registry: &ShortcutRegistry, command: ShortcutCommand) -> String {
-    let command_name = command.to_string();
+    let command_name = zh_command_name(command);
     let shortcut_hint = shortcut_registry.get_binding_for_command(command);
     match shortcut_hint {
         Some(hint) => format!("{command_name} ({hint})"),
@@ -529,11 +580,13 @@ impl StyleToolbar {
     fn scope_tooltip(&self, hint: &str, field: StyleField) -> String {
         let name = field.name();
         match self.scope {
-            StyleScope::Selection => format!("{hint}\nselected annotation"),
+            StyleScope::Selection => format!("{hint}\n作用于当前选中标注"),
             // no own style hint if tool cannot have own style
             StyleScope::Tool(tool, _) if !tool.has_own_style() => hint.to_string(),
-            StyleScope::Tool(_, own) if own.contains(field) => format!("{hint}\nown {name}"),
-            StyleScope::Tool(..) => format!("{hint}\nshared {name}"),
+            StyleScope::Tool(_, own) if own.contains(field) => {
+                format!("{hint}\n当前工具独立{name}")
+            }
+            StyleScope::Tool(..) => format!("{hint}\n全局共享{name}"),
         }
     }
 
@@ -567,7 +620,7 @@ impl StyleToolbar {
         relm4::spawn_local(async move {
             let mut builder = ColorChooserDialog::builder()
                 .modal(true)
-                .title("Choose Color")
+                .title("选择颜色")
                 .hide_on_close(true)
                 .rgba(&current_color);
 
@@ -655,7 +708,7 @@ impl Component for StyleToolbar {
                 },
                 ActionablePlus::set_action::<ColorAction>: ColorButtons::Custom,
                 #[watch]
-                set_tooltip: &model.scope_tooltip("custom color", StyleField::Color),
+                set_tooltip: &model.scope_tooltip("自定义颜色", StyleField::Color),
             },
             gtk::Button {
 
@@ -663,7 +716,7 @@ impl Component for StyleToolbar {
                 set_hexpand: false,
 
                 set_icon_name: "color-regular",
-                set_tooltip: "Pick custom color",
+                set_tooltip: "选择自定义颜色",
 
                 connect_clicked => StyleToolbarInput::ShowColorDialog,
             },
@@ -674,7 +727,7 @@ impl Component for StyleToolbar {
                 set_hexpand: false,
                 add_css_class: "size-button",
 
-                set_label: "S",
+                set_label: "小",
                 #[watch]
                 set_tooltip: &model.scope_tooltip(
                     &format!("{}: {}", model.size_hints[0], model.size_presets[0].value()),
@@ -694,7 +747,7 @@ impl Component for StyleToolbar {
                 set_hexpand: false,
                 add_css_class: "size-button",
 
-                set_label: "M",
+                set_label: "中",
                 #[watch]
                 set_tooltip: &model.scope_tooltip(
                     &format!("{}: {}", model.size_hints[1], model.size_presets[1].value()),
@@ -714,7 +767,7 @@ impl Component for StyleToolbar {
                 set_hexpand: false,
                 add_css_class: "size-button",
 
-                set_label: "L",
+                set_label: "大",
                 #[watch]
                 set_tooltip: &model.scope_tooltip(
                     &format!("{}: {}", model.size_hints[2], model.size_presets[2].value()),
@@ -785,7 +838,7 @@ impl Component for StyleToolbar {
 
                 #[watch]
                 set_text: &model.output_dimensions,
-                set_tooltip: "Output dimensions (width x height)",
+                set_tooltip: "输出尺寸（宽 × 高）",
             },
             gtk::Label {
                 set_focusable: false,
@@ -795,7 +848,7 @@ impl Component for StyleToolbar {
 
                 #[watch]
                 set_text: &model.aspect_ratio,
-                set_tooltip: "Aspect Ratio",
+                set_tooltip: "宽高比",
             },
             gtk::Separator {},
             #[name(fill_button)]
@@ -984,8 +1037,8 @@ impl Component for StyleToolbar {
             let color_tooltip = match shortcut_registry
                 .get_binding_for_command(ShortcutCommand::SelectColorIndex(i as u64))
             {
-                Some(hint) => format!("color {} ({hint})", i + 1),
-                None => format!("color {}", i + 1),
+                Some(hint) => format!("颜色 {} ({hint})", i + 1),
+                None => format!("颜色 {}", i + 1),
             };
             root.prepend(&btn);
             let indicator = OwnIndicator::Color(ColorButtons::Palette(i as u64));

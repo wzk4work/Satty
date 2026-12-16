@@ -442,14 +442,21 @@ impl FemtoVgAreaMut {
     }
 
     // Hit-test all drawables and return all indices whose bounds contain `pos`, in order from topmost to bottommost.
+    // 非裁剪标注始终排在裁剪选区之前，保证点击选区内的标注对象时优先命中标注，点空白处才抓住选区。
     pub fn hit_test(&self, pos: Vec2D) -> Vec<usize> {
         let mut results = Vec::new();
+        let mut crop_hits = Vec::new();
         let tolerance = crate::tools::HIT_BORDER_TOLERANCE / self.scale_factor;
         for (i, d) in self.drawables.iter().enumerate().rev() {
             if d.hit_test(pos, tolerance) {
-                results.push(i);
+                if d.get_rendering_mode() == RenderingMode::Crop {
+                    crop_hits.push(i);
+                } else {
+                    results.push(i);
+                }
             }
         }
+        results.extend(crop_hits);
         results
     }
 
@@ -960,10 +967,7 @@ impl FemtoVgAreaMut {
         // draw normal active tool when not already drawn in stack order
         if draw_active_tool
             && let Some(preview) = self.active_tool.borrow().get_drawable()
-            && matches!(
-                preview.get_rendering_mode(),
-                RenderingMode::Default | RenderingMode::Crop
-            )
+            && preview.get_rendering_mode() == RenderingMode::Default
         {
             preview.draw(canvas, font, bounds)?;
         }
@@ -975,18 +979,33 @@ impl FemtoVgAreaMut {
         }
 
         // draw crop on top of everything but pointer tool selection overlay
-        if self.active_tool.borrow().get_tool_type() == Tools::Crop
-            && let Some(crop) = self.active_tool.borrow().get_drawable()
+        let mut has_crop = false;
+        if let Some(crop) = self.active_tool.borrow().get_drawable()
+            && crop.get_rendering_mode() == RenderingMode::Crop
         {
             crop.draw(canvas, font, bounds)?;
+            has_crop = true;
         } else {
             for (i, d) in self.drawables.iter().enumerate() {
                 if self.hidden_drawable_index != Some(i)
                     && d.get_rendering_mode() == RenderingMode::Crop
                 {
                     d.draw(canvas, font, bounds)?;
+                    has_crop = true;
                 }
             }
+        }
+
+        // 未框选时在裁剪模式下叠加一层淡暗蒙版，明确提示已定格进入截图模式
+        if !has_crop && self.active_tool.borrow().get_tool_type() == Tools::Crop {
+            let (img_tl, img_br) = bounds;
+            let size = img_br - img_tl;
+            let mut dim_path = Path::new();
+            dim_path.rect(img_tl.x, img_tl.y, size.x, size.y);
+            canvas.fill_path(
+                &dim_path,
+                &Paint::color(femtovg::Color::rgbaf(0.0, 0.0, 0.0, 0.22)),
+            );
         }
 
         // draw pointer tool selection overlay
@@ -1186,6 +1205,12 @@ impl FemtoVgAreaMut {
         Vec2D::new(
             (input.x * dpi_scale_factor - self.offset.x) / self.scale_factor,
             (input.y * dpi_scale_factor - self.offset.y) / self.scale_factor,
+        )
+    }
+    pub fn image_to_abs_canvas_coordinates(&self, input: Vec2D, dpi_scale_factor: f32) -> Vec2D {
+        Vec2D::new(
+            (input.x * self.scale_factor + self.offset.x) / dpi_scale_factor,
+            (input.y * self.scale_factor + self.offset.y) / dpi_scale_factor,
         )
     }
     pub fn rel_canvas_to_image_coordinates(&self, input: Vec2D, dpi_scale_factor: f32) -> Vec2D {

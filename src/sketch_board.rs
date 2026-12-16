@@ -83,6 +83,9 @@ pub enum SketchBoardOutput {
     DimensionsUpdate(Vec2D),
     LineDimensionsUpdate(Vec2D),
     ToolEditingChanged(bool),
+    CropAnchorUpdated(Option<(f32, f32, f32, f32)>, bool),
+    CropDragging(bool),
+    ActiveToolChanged(Tools),
 }
 
 #[derive(Debug, Clone)]
@@ -812,7 +815,7 @@ impl SketchBoard {
                 // Store the filepath for copy-filepath action
                 *self.last_saved_filepath.borrow_mut() = Some(output_filename.clone());
                 log_result_with_pixbuf(
-                    &format!("File saved to '{}'.", output_filename),
+                    &format!("图片已保存至 '{}'。", output_filename),
                     image.clone(),
                 )
             }
@@ -853,10 +856,10 @@ impl SketchBoard {
         relm4::spawn_local(async move {
             let builder = gtk::FileChooserNative::builder()
                 .modal(is_modal)
-                .title("Save Image As")
+                .title("图片另存为")
                 .action(gtk::FileChooserAction::Save)
-                .accept_label("Save")
-                .cancel_label("Cancel");
+                .accept_label("保存")
+                .cancel_label("取消");
 
             let dialog = match root {
                 Some(w) => builder.transient_for(&w),
@@ -901,7 +904,7 @@ impl SketchBoard {
                             filename = Some(output_filename.clone());
                             Self::remember_save_as_dir(Path::new(&output_filename));
                             log_result_with_pixbuf(
-                                &format!("File saved to '{}'.", output_filename),
+                                &format!("图片已保存至 '{}'。", output_filename),
                                 pixbuf.clone(),
                             )
                         }
@@ -979,7 +982,7 @@ impl SketchBoard {
                 LogSeverity::High,
             ),
             Ok(()) => {
-                log_result_with_pixbuf("Copied to clipboard.", image.clone());
+                log_result_with_pixbuf("已复制到剪贴板。", image.clone());
 
                 // TODO: rethink order and messaging patterns
                 if APP_CONFIG.read().save_after_copy() {
@@ -1021,7 +1024,7 @@ impl SketchBoard {
                 LogSeverity::High,
             ),
             Ok(()) => log(
-                &format!("Filepath copied to clipboard: {}", filepath),
+                &format!("文件路径已复制到剪贴板：{}", filepath),
                 LogLevel::Info,
             ),
         }
@@ -1034,6 +1037,7 @@ impl SketchBoard {
             self.renderer.set_hidden_drawable_index(None);
             self.deselect(sender);
             self.emit_shape_dimensions(sender, self.current_output_dimensions());
+            self.emit_crop_anchor(sender, false);
             ToolUpdateResult::Redraw
         } else {
             ToolUpdateResult::Unmodified
@@ -1047,6 +1051,7 @@ impl SketchBoard {
             self.renderer.set_hidden_drawable_index(None);
             self.deselect(sender);
             self.emit_shape_dimensions(sender, self.current_output_dimensions());
+            self.emit_crop_anchor(sender, false);
             ToolUpdateResult::Redraw
         } else {
             ToolUpdateResult::Unmodified
@@ -1060,6 +1065,7 @@ impl SketchBoard {
         self.renderer.set_hidden_drawable_index(None);
         self.deselect(sender);
         self.emit_shape_dimensions(sender, self.current_output_dimensions());
+        self.emit_crop_anchor(sender, false);
 
         // Reset marker numbering after drawable undo hooks ran.
         self.tools.get(&Tools::Marker).borrow_mut().handle_reset();
@@ -1137,6 +1143,26 @@ impl SketchBoard {
         ToolUpdateResult::Unmodified
     }
 
+    fn hit_test_non_crop(&self, pos: Vec2D) -> Vec<usize> {
+        self.renderer
+            .hit_test(pos)
+            .into_iter()
+            .filter(|&idx| {
+                self.renderer
+                    .get_drawable_clone(idx)
+                    .is_some_and(|d| d.get_rendering_mode() != RenderingMode::Crop)
+            })
+            .collect()
+    }
+
+    fn hit_test_for_active_tool(&self, pos: Vec2D) -> Vec<usize> {
+        if self.active_tool_type() == Tools::Pointer {
+            self.renderer.hit_test(pos)
+        } else {
+            self.hit_test_non_crop(pos)
+        }
+    }
+
     fn handle_pointer_tool_click(
         &mut self,
         me: &MouseEventMsg,
@@ -1160,7 +1186,11 @@ impl SketchBoard {
                 && me.n_pressed == 1
                 && let Some(previous_tool) = self.temporary_pointer_previous_tool
                 && previous_tool != Tools::Pointer
-                && self.renderer.hit_test(me.pos).is_empty()
+                && if previous_tool == Tools::Crop {
+                    self.renderer.hit_test(me.pos).is_empty()
+                } else {
+                    self.hit_test_non_crop(me.pos).is_empty()
+                }
                 && self
                     .pointer_tool
                     .borrow()
@@ -1204,7 +1234,7 @@ impl SketchBoard {
             }
         } else if me.type_ == MouseEventType::Click && me.n_pressed == 1 {
             if !me.modifier.contains(ModifierType::CONTROL_MASK)
-                && !self.renderer.hit_test(me.pos).is_empty()
+                && !self.hit_test_for_active_tool(me.pos).is_empty()
             {
                 // temporarily switch to pointer tool
                 let previous_tool = self.active_tool_type();
@@ -1262,9 +1292,12 @@ impl SketchBoard {
         let is_alt_click = me.modifier.contains(ModifierType::ALT_MASK);
         let selected_idx = self.pointer_tool.borrow().selected_index();
         // If a drawable is already selected and the click still hits it, use it
+        // 若当前选中的是裁剪框但点中了选区内更上层的标注，则优先切过去选中标注
         if !is_alt_click
             && let Some(selected_idx) = selected_idx
             && let Some(drawable) = self.renderer.get_drawable_clone(selected_idx)
+            && !(drawable.get_rendering_mode() == RenderingMode::Crop
+                && !self.hit_test_non_crop(me.pos).is_empty())
             && drawable.hit_test(me.pos, crate::tools::HIT_BORDER_TOLERANCE)
             && let Some((tl, br)) = self.renderer.get_drawable_anchors(selected_idx)
         {
@@ -1431,6 +1464,10 @@ impl SketchBoard {
                 sender
                     .output_sender()
                     .emit(SketchBoardOutput::ToolSwitchShortcut(target_tool));
+                sender
+                    .output_sender()
+                    .emit(SketchBoardOutput::ActiveToolChanged(target_tool));
+                self.apply_default_cursor_for_tool();
 
                 ToolUpdateResult::RedrawAndStopPropagation
             }
@@ -1708,6 +1745,7 @@ impl SketchBoard {
                     self.renderer.remove_drawable(idx);
                     // without the drawable, also without a deleted crop
                     self.emit_shape_dimensions(&sender, self.current_output_dimensions());
+                    self.emit_crop_anchor(&sender, false);
                     ToolUpdateResult::Redraw
                 } else {
                     ToolUpdateResult::Unmodified
@@ -1764,12 +1802,47 @@ impl SketchBoard {
             .unwrap_or(self.image_bounds.1)
     }
 
+    fn current_crop_canvas_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.renderer
+            .find_drawable_index_by_mode(RenderingMode::Crop)
+            .and_then(|index| self.renderer.get_drawable_anchors(index))
+            .map(|(tl, br)| {
+                let (ctl, csize) = crop_rect_in_bounds((tl, br - tl), self.image_bounds);
+                let canvas_tl = self.renderer.image_to_abs_canvas_coordinates(ctl);
+                let canvas_br = self.renderer.image_to_abs_canvas_coordinates(ctl + csize);
+                (
+                    canvas_tl.x.min(canvas_br.x),
+                    canvas_tl.y.min(canvas_br.y),
+                    (canvas_br.x - canvas_tl.x).abs(),
+                    (canvas_br.y - canvas_tl.y).abs(),
+                )
+            })
+    }
+
+    fn emit_crop_anchor(&self, sender: &ComponentSender<Self>, just_committed: bool) {
+        sender
+            .output_sender()
+            .emit(SketchBoardOutput::CropAnchorUpdated(
+                self.current_crop_canvas_rect(),
+                just_committed,
+            ));
+    }
+
+    fn apply_default_cursor_for_tool(&self) {
+        if self.active_tool_type() == Tools::Pointer {
+            self.renderer.set_cursor(None);
+        } else {
+            let cursor = gdk::Cursor::from_name("crosshair", None);
+            self.renderer.set_cursor(cursor.as_ref());
+        }
+    }
+
     fn update_mouse_cursor(&self, pos: Vec2D) {
-        if !self.renderer.hit_test(pos).is_empty() {
+        if !self.hit_test_for_active_tool(pos).is_empty() {
             let cursor = self.pointer_tool.borrow().get_cursor("grab");
             self.renderer.set_cursor(cursor.as_ref());
         } else {
-            self.renderer.set_cursor(None);
+            self.apply_default_cursor_for_tool();
         }
     }
 }
@@ -2063,6 +2136,7 @@ impl Component for SketchBoard {
                         self.renderer.replace_drawable(index, drawable);
                         if is_crop {
                             self.emit_shape_dimensions(&sender, self.current_output_dimensions());
+                            self.emit_crop_anchor(&sender, false);
                         }
                         self.update_pointer_tool_selection(index, false);
                         ToolUpdateResult::Redraw
@@ -2158,6 +2232,11 @@ impl Component for SketchBoard {
             sender_clone
                 .output_sender()
                 .emit(SketchBoardOutput::ToolEditingChanged(editing));
+            if self.active_tool_type() == Tools::Crop {
+                sender_clone
+                    .output_sender()
+                    .emit(SketchBoardOutput::CropDragging(editing));
+            }
         }
 
         match result {
@@ -2167,6 +2246,7 @@ impl Component for SketchBoard {
                     return;
                 };
                 let auto_select = APP_CONFIG.read().auto_select();
+                let is_crop = drawable.get_rendering_mode() == RenderingMode::Crop;
 
                 // commit first, so the index of the new drawable is the last one
                 let selection = auto_select.then(|| drawable.clone_box());
@@ -2177,6 +2257,16 @@ impl Component for SketchBoard {
                 sender_clone.input(SketchBoardInput::ShapeDimensionsUpdate(
                     self.current_output_dimensions(),
                 ));
+                if is_crop {
+                    if self.active_tool_type() == Tools::Crop {
+                        let _ = self.handle_toolbar_event(
+                            ToolbarEvent::ToolSelected(Tools::Pointer),
+                            sender_for_post_commit.clone(),
+                        );
+                        self.temporary_pointer_previous_tool = None;
+                    }
+                    self.emit_crop_anchor(&sender_clone, true);
+                }
 
                 if let Some(selection) = selection {
                     if let Some(index) = self.renderer.last_drawable_index() {
@@ -2226,6 +2316,7 @@ impl Component for SketchBoard {
                     sender_clone.input(SketchBoardInput::ShapeDimensionsUpdate(
                         self.current_output_dimensions(),
                     ));
+                    self.emit_crop_anchor(&sender_clone, true);
                 }
                 self.update_pointer_tool_selection(index, true);
                 self.refresh_screen();
@@ -2301,6 +2392,7 @@ impl Component for SketchBoard {
         );
 
         let widgets = view_output!();
+        model.apply_default_cursor_for_tool();
 
         model.im_context.set_client_widget(Some(&model.renderer));
         model.im_context.set_use_preedit(true);

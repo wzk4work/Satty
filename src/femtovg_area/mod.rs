@@ -170,6 +170,14 @@ impl FemtoVGArea {
             .abs_canvas_to_image_coordinates(input, self.scale_factor() as f32)
     }
 
+    pub fn image_to_abs_canvas_coordinates(&self, input: Vec2D) -> Vec2D {
+        self.imp()
+            .inner()
+            .as_ref()
+            .expect("Did you call init before using FemtoVgArea?")
+            .image_to_abs_canvas_coordinates(input, self.scale_factor() as f32)
+    }
+
     pub fn rel_canvas_to_image_coordinates(&self, input: Vec2D) -> Vec2D {
         self.imp()
             .inner()

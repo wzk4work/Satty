@@ -41,12 +41,12 @@ pub enum StyleField {
 impl StyleField {
     pub fn name(self) -> &'static str {
         match self {
-            StyleField::Color => "color",
-            StyleField::Size => "size",
-            StyleField::Fill => "fill",
-            StyleField::RoundCaps => "round caps",
-            StyleField::CornerRadius => "corner radius",
-            StyleField::Opacity => "opacity",
+            StyleField::Color => "颜色",
+            StyleField::Size => "大小",
+            StyleField::Fill => "填充",
+            StyleField::RoundCaps => "圆角端点",
+            StyleField::CornerRadius => "圆角半径",
+            StyleField::Opacity => "不透明度",
         }
     }
 }

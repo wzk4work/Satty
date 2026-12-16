@@ -222,7 +222,7 @@ impl Drawable for Crop {
     }
 
     fn hit_test(&self, pos: Vec2D, tolerance: f32) -> bool {
-        hit_test_rectangle(pos, self.top_left, self.size, tolerance, false)
+        hit_test_rectangle(pos, self.top_left, self.size, tolerance, true)
     }
 
     fn translate(&mut self, delta: Vec2D) {
@@ -279,13 +279,8 @@ impl Drawable for Crop {
         self.scale
             .set(canvas.transform().average_scale().max(f32::EPSILON));
 
-        let shadow_paint = Paint::color(Color::rgbaf(
-            0.0,
-            0.0,
-            0.0,
-            if self.editing { 0.5 } else { 0.9 },
-        ))
-        .with_fill_rule(femtovg::FillRule::EvenOdd);
+        let shadow_paint = Paint::color(Color::rgbaf(0.0, 0.0, 0.0, 0.55))
+            .with_fill_rule(femtovg::FillRule::EvenOdd);
 
         let (img_tl, img_br) = bounds;
         // increase it a bit as otherwise subpixel of the image will still be visible

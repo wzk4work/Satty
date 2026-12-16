@@ -25,12 +25,21 @@ use relm4::{
     Component, ComponentController, ComponentParts, ComponentSender, Controller, RelmApp, adw, gtk,
 };
 use satty_cli::command_line::{Fullscreen, LogLevel, Resize};
+use std::cell::RefCell;
 use std::fs;
 use std::ops::Deref;
+use std::rc::Rc;
 use std::time::Duration;
 use xdg::BaseDirectories;
 
 pub static APP_BROKER: relm4::MessageBroker<AppInput> = relm4::MessageBroker::new();
+
+#[derive(Default, Clone, Copy)]
+struct ToolbarAnchorState {
+    crop_rect: Option<(f32, f32, f32, f32)>,
+    fullscreen: bool,
+    style_visible: bool,
+}
 
 struct App {
     image_dimensions: (i32, i32),
@@ -40,6 +49,11 @@ struct App {
     outer_box: gtk::Box,
     overlay: gtk::Overlay,
     toast_overlay: adw::ToastOverlay,
+    anchor_state: Rc<RefCell<ToolbarAnchorState>>,
+    tools_visible: bool,
+    style_visible: bool,
+    active_tool: Tools,
+    is_crop_dragging: bool,
 }
 
 #[derive(Debug)]
@@ -61,6 +75,9 @@ pub enum AppInput {
     DimensionsUpdate(Vec2D),
     LineDimensionsUpdate(Vec2D),
     ToolEditingChanged(bool),
+    CropAnchorUpdated(Option<(f32, f32, f32, f32)>, bool),
+    CropDragging(bool),
+    ActiveToolChanged(Tools),
     ShowToast(String),
 }
 
@@ -70,6 +87,19 @@ enum AppCommandOutput {
 }
 
 impl App {
+    fn sync_toolbar_visibility(&mut self, tools_visible: bool, style_visible: bool) {
+        self.tools_visible = tools_visible;
+        self.style_visible = style_visible;
+        self.anchor_state.borrow_mut().style_visible = style_visible;
+        self.tools_toolbar
+            .sender()
+            .emit(ToolsToolbarInput::SetVisibility(tools_visible));
+        self.style_toolbar
+            .sender()
+            .emit(StyleToolbarInput::SetVisibility(style_visible));
+        self.overlay.queue_allocate();
+    }
+
     fn get_monitor_size(root: &Window) -> Option<Rectangle> {
         root.surface().and_then(|surface| {
             DisplayManager::get()
@@ -256,20 +286,11 @@ impl Component for App {
                 self.resize_window_initial(root, sender)
             }
             AppInput::SetToolbarsDisplay(visible) => {
-                self.tools_toolbar
-                    .sender()
-                    .emit(ToolsToolbarInput::SetVisibility(visible));
-                self.style_toolbar
-                    .sender()
-                    .emit(StyleToolbarInput::SetVisibility(visible));
+                self.sync_toolbar_visibility(visible, visible);
             }
             AppInput::ToggleToolbarsDisplay => {
-                self.tools_toolbar
-                    .sender()
-                    .emit(ToolsToolbarInput::ToggleVisibility);
-                self.style_toolbar
-                    .sender()
-                    .emit(StyleToolbarInput::ToggleVisibility);
+                let next = !(self.tools_visible || self.style_visible);
+                self.sync_toolbar_visibility(next, next);
             }
             AppInput::ToolSwitchShortcut(tool) => {
                 self.tools_toolbar
@@ -330,6 +351,7 @@ impl Component for App {
             AppInput::FullscreenChanged(fullscreen) => {
                 let tools = self.tools_toolbar.widget();
                 let style = self.style_toolbar.widget();
+                self.anchor_state.borrow_mut().fullscreen = fullscreen;
                 if fullscreen {
                     self.outer_box.remove(tools);
                     self.outer_box.remove(style);
@@ -341,6 +363,7 @@ impl Component for App {
                     self.outer_box.prepend(tools);
                     self.outer_box.append(style);
                 }
+                self.overlay.queue_allocate();
             }
             AppInput::DimensionsUpdate(dimensions) => {
                 self.style_toolbar
@@ -359,6 +382,40 @@ impl Component for App {
                 self.style_toolbar
                     .sender()
                     .emit(StyleToolbarInput::SetToolEditing(editing));
+            }
+            AppInput::CropDragging(dragging) => {
+                self.is_crop_dragging = dragging;
+                if dragging {
+                    // 拖拽新选区过程中暂时隐藏工具栏，避免遮挡边缘
+                    self.sync_toolbar_visibility(false, false);
+                }
+            }
+            AppInput::CropAnchorUpdated(rect, just_committed) => {
+                self.anchor_state.borrow_mut().crop_rect = rect;
+                if let Some(_) = rect {
+                    if just_committed {
+                        self.is_crop_dragging = false;
+                        // 选区松手后，主工具栏与样式栏上下叠在一起同时贴边弹出
+                        self.sync_toolbar_visibility(true, true);
+                    } else {
+                        self.overlay.queue_allocate();
+                    }
+                } else {
+                    // 选区被撤销/清空时，回到全屏无遮挡状态
+                    if APP_CONFIG.read().default_hide_toolbars()
+                        && self.active_tool == Tools::Crop
+                    {
+                        self.sync_toolbar_visibility(false, false);
+                    } else {
+                        self.overlay.queue_allocate();
+                    }
+                }
+            }
+            AppInput::ActiveToolChanged(tool) => {
+                self.active_tool = tool;
+                if !matches!(tool, Tools::Crop | Tools::Pointer) {
+                    self.sync_toolbar_visibility(true, true);
+                }
             }
             AppInput::ShowToast(msg) => {
                 self.toast_overlay.add_toast(adw::Toast::new(&msg));
@@ -415,6 +472,13 @@ impl Component for App {
                     SketchBoardOutput::ToolEditingChanged(editing) => {
                         AppInput::ToolEditingChanged(editing)
                     }
+                    SketchBoardOutput::CropAnchorUpdated(rect, just_committed) => {
+                        AppInput::CropAnchorUpdated(rect, just_committed)
+                    }
+                    SketchBoardOutput::CropDragging(dragging) => AppInput::CropDragging(dragging),
+                    SketchBoardOutput::ActiveToolChanged(tool) => {
+                        AppInput::ActiveToolChanged(tool)
+                    }
                 });
 
         // Toolbars
@@ -433,6 +497,14 @@ impl Component for App {
         let toast_overlay = adw::ToastOverlay::new();
         let toast_overlay_clone = toast_overlay.clone();
 
+        let initial_visible = !APP_CONFIG.read().default_hide_toolbars();
+        let initial_tool = APP_CONFIG.read().initial_tool();
+        let anchor_state = Rc::new(RefCell::new(ToolbarAnchorState {
+            crop_rect: None,
+            fullscreen: false,
+            style_visible: initial_visible,
+        }));
+
         // Model
         let model = App {
             sketch_board,
@@ -442,6 +514,11 @@ impl Component for App {
             outer_box,
             overlay,
             toast_overlay,
+            anchor_state,
+            tools_visible: initial_visible,
+            style_visible: initial_visible,
+            active_tool: initial_tool,
+            is_crop_dragging: false,
         };
 
         // Initialize style toolbar with full image dimensions
@@ -454,6 +531,69 @@ impl Component for App {
             }));
 
         let widgets = view_output!();
+
+        // 全屏悬浮模式下，根据选区位置自动将工具栏贴边弹出（优先下方，防超出四边屏幕）
+        {
+            let tools_widget = model.tools_toolbar.widget().clone();
+            let style_widget = model.style_toolbar.widget().clone();
+            let anchor_state_for_pos = model.anchor_state.clone();
+            model.overlay.connect_get_child_position(move |overlay, widget| {
+                let state = *anchor_state_for_pos.borrow();
+                if !state.fullscreen {
+                    return None;
+                }
+                let (cx, cy, cw, ch) = state.crop_rect?;
+                let is_tools = widget == &tools_widget;
+                let is_style = widget == &style_widget;
+                if !is_tools && !is_style {
+                    return None;
+                }
+
+                let overlay_w = overlay.width();
+                let overlay_h = overlay.height();
+                if overlay_w <= 0 || overlay_h <= 0 {
+                    return None;
+                }
+
+                let (_, tools_nat) = tools_widget.preferred_size();
+                let (_, style_nat) = style_widget.preferred_size();
+                let tw = tools_nat.width().max(1);
+                let th = tools_nat.height().max(1);
+                let sw = style_nat.width().max(1);
+                let sh = style_nat.height().max(1);
+
+                let gap = 8;
+                let stack_gap = 6;
+                let margin = 8;
+                let reserve_h = th + stack_gap + sh;
+
+                let top = cy.round() as i32;
+                let bottom = (cy + ch).round() as i32;
+                let right = (cx + cw).round() as i32;
+
+                let (tools_y, style_y) = if bottom + gap + reserve_h + margin <= overlay_h {
+                    let ty = bottom + gap;
+                    (ty, ty + th + stack_gap)
+                } else if top - gap - reserve_h >= margin {
+                    let ty = top - gap - reserve_h;
+                    (ty, ty + th + stack_gap)
+                } else {
+                    let ty = (bottom - gap - reserve_h)
+                        .clamp(margin, (overlay_h - reserve_h - margin).max(margin));
+                    (ty, ty + th + stack_gap)
+                };
+
+                let (w, h, y) = if is_tools {
+                    (tw, th, tools_y)
+                } else {
+                    (sw, sh, style_y)
+                };
+                let max_x = (overlay_w - w - margin).max(margin);
+                let x = (right - w).clamp(margin, max_x);
+
+                Some(gdk::Rectangle::new(x, y, w, h))
+            });
+        }
 
         let popover_click_controller = gtk::GestureClick::new();
         popover_click_controller.set_propagation_phase(gtk::PropagationPhase::Capture);

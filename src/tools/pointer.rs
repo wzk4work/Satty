@@ -941,6 +941,7 @@ impl Tool for PointerTool {
                     let delta = self.handle_move_modifiers(&event);
                     let mut preview = original.clone_box();
                     preview.translate(delta);
+                    preview.set_editing(true);
                     self.emit_dimensions_update(preview.as_ref());
                     self.update_selection_anchors(preview.as_ref());
                     self.preview = Some(preview);

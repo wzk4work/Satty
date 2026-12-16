@@ -46,7 +46,7 @@ impl Component for LogDialog {
     view! {
         #[root]
         gtk::Window {
-            set_title: Some("Satty log"),
+            set_title: Some("Satty 日志"),
             set_default_width: 800,
             set_default_height: 600,
 
@@ -68,7 +68,7 @@ impl Component for LogDialog {
 
                     gtk::Button {
                         set_icon_name: "arrow-sync-regular",
-                        set_tooltip: "Refresh",
+                        set_tooltip: "刷新",
                         connect_clicked => LogDialogInput::Refresh
                     }
                 },
